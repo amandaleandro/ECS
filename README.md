@@ -2,6 +2,13 @@
 
 Este repositório contém a infraestrutura como código (IaC) para provisionar um cluster ECS (Elastic Container Service) na AWS usando o Terraform. O projeto cria a infraestrutura necessária, como VPC, subnets, grupos de segurança, e configura o cluster ECS para executar aplicações em contêineres.
 
+## O que este projeto demonstra
+
+- **Terraform modular**: módulos separados para rede (`modules/vpc`) e para o cluster (`modules/ecs`).
+- **Rede na AWS**: VPC com subnets públicas e privadas e security groups.
+- **Containers na AWS**: cluster ECS, task definition e service.
+- **Segurança no repositório**: pipeline no GitHub Actions que procura segredos no código (Gitleaks) e Dependabot para dependências.
+
 ## Requisitos
 
 Antes de iniciar o provisionamento, certifique-se de que você tenha os seguintes requisitos instalados em seu ambiente local:
@@ -20,9 +27,9 @@ O projeto está organizado em módulos Terraform:
   
 ### Arquivos principais
 
-- `main.tf`: Arquivo principal que chama os módulos e define os recursos no AWS.
-- `variables.tf`: Define as variáveis de entrada para personalizar o provisionamento.
-- `outputs.tf`: Exporta os valores que serão usados após a criação do ambiente, como o ID da VPC, nome do cluster, etc.
+- `terraform/main.tf`: Arquivo principal que chama os módulos e define os recursos no AWS.
+- `modules/*/variable.tf`: Define as variáveis de entrada para personalizar o provisionamento.
+- `modules/*/output(s).tf`: Exporta os valores que serão usados após a criação do ambiente, como o ID da VPC, nome do cluster, etc.
 
 ## Configuração
 
@@ -31,13 +38,13 @@ O projeto está organizado em módulos Terraform:
 Faça o clone deste repositório para a sua máquina local:
 
 ```bash
-git clone https://github.com/seu-usuario/projeto-ecs-terraform.git
-cd projeto-ecs-terraform
+git clone https://github.com/amandaleandro/ECS.git
+cd ECS
 ```
 
 ### 2. Personalizar variáveis
 
-Abra o arquivo `variables.tf` e ajuste as variáveis de acordo com o seu ambiente. Exemplo de variáveis que podem ser configuradas:
+Abra os arquivos `variable.tf` de cada módulo e ajuste as variáveis de acordo com o seu ambiente. Exemplo de variáveis que podem ser configuradas:
 
 - `region`: Região onde os recursos serão provisionados (ex: `"us-east-1"`)
 - `cluster_name`: Nome do cluster ECS
@@ -99,7 +106,7 @@ Sinta-se à vontade para abrir issues ou pull requests caso queira contribuir co
 
 ## Licença
 
-Este projeto está licenciado sob a [MIT License](LICENSE).
+Projeto de estudo, livre para consulta.
 
 ---
 
