@@ -1,113 +1,100 @@
-# Provisionamento de Cluster ECS com Terraform
+# ECS na AWS: deploy que se desfaz sozinho
 
-Este repositório contém a infraestrutura como código (IaC) para provisionar um cluster ECS (Elastic Container Service) na AWS usando o Terraform. O projeto cria a infraestrutura necessária, como VPC, subnets, grupos de segurança, e configura o cluster ECS para executar aplicações em contêineres.
+API em ECS Fargate, com Terraform e GitHub Actions, sem nenhuma chave da AWS guardada. O projeto responde a uma pergunta: **o que acontece quando a versão nova está quebrada?**
 
-## O que este projeto demonstra
-
-- **Terraform modular**: módulos separados para rede (`modules/vpc`) e para o cluster (`modules/ecs`).
-- **Rede na AWS**: VPC com subnets públicas e privadas e security groups.
-- **Containers na AWS**: cluster ECS, task definition e service.
-- **Segurança no repositório**: pipeline no GitHub Actions que procura segredos no código (Gitleaks) e Dependabot para dependências.
-
-## Requisitos
-
-Antes de iniciar o provisionamento, certifique-se de que você tenha os seguintes requisitos instalados em seu ambiente local:
-
-- [Terraform](https://www.terraform.io/downloads.html) v1.0.0 ou superior
-- [AWS CLI](https://aws.amazon.com/cli/) configurada com suas credenciais
-- Chave SSH para acessar as instâncias EC2
-- Uma conta AWS ativa
-
-## Estrutura do Projeto
-
-O projeto está organizado em módulos Terraform:
-
-- **modules/vpc**: Configura a VPC (Virtual Private Cloud), incluindo subnets públicas e privadas.
-- **modules/ecs**: Cria o cluster ECS, serviços, e define as tarefas para executar containers.
-  
-### Arquivos principais
-
-- `terraform/main.tf`: Arquivo principal que chama os módulos e define os recursos no AWS.
-- `modules/*/variable.tf`: Define as variáveis de entrada para personalizar o provisionamento.
-- `modules/*/output(s).tf`: Exporta os valores que serão usados após a criação do ambiente, como o ID da VPC, nome do cluster, etc.
-
-## Configuração
-
-### 1. Clonar o repositório
-
-Faça o clone deste repositório para a sua máquina local:
-
-```bash
-git clone https://github.com/amandaleandro/ECS.git
-cd ECS
+```mermaid
+flowchart LR
+  internet((Internet)) --> alb[ALB<br/>subnets públicas]
+  subgraph privada[Subnets privadas, sem rota para a internet]
+    t1[Tarefa<br/>zona A]
+    t2[Tarefa<br/>zona B]
+    ep[Endpoints da VPC]
+  end
+  alb --> t1 & t2
+  t1 & t2 --> ep --> aws[ECR, S3 e CloudWatch Logs]
+  gh[GitHub Actions] -- OIDC --> role[Role só de publicação] --> ecs[Serviço no ECS]
 ```
 
-### 2. Personalizar variáveis
+## Dois jeitos de um deploy falhar
 
-Abra os arquivos `variable.tf` de cada módulo e ajuste as variáveis de acordo com o seu ambiente. Exemplo de variáveis que podem ser configuradas:
+| Falha | Quem percebe | Simular (variável da tarefa) |
+|---|---|---|
+| A versão não sobe | Circuit breaker do ECS | `FALHA=nao-inicia` |
+| Sobe saudável, mas responde erro ao cliente | Alarmes de 5xx e p99 no ALB | `FALHA=erro-500` |
 
-- `region`: Região onde os recursos serão provisionados (ex: `"us-east-1"`)
-- `cluster_name`: Nome do cluster ECS
-- `subnet_ids`: IDs das subnets onde as tarefas serão executadas
-- `key_name`: Nome da chave SSH para acesso às instâncias EC2
+A segunda é a perigosa: `/healthz` responde 200, e só com o circuit breaker o deploy seria dado como bom. Nos dois casos, o ECS volta para a versão anterior.
 
-### 3. Inicializar o Terraform
+## O pipeline verde que mentia
 
-No diretório raiz do projeto, execute o comando para inicializar o Terraform:
+Depois de um rollback automático, o serviço está **estável**, só que na versão antiga. `aws ecs wait services-stable` termina com sucesso, o pipeline fica verde e ninguém percebe que o deploy não aconteceu. O problema é [conhecido na action oficial](https://github.com/aws-actions/amazon-ecs-deploy-task-definition/issues/494).
 
-```bash
-terraform init
-```
+O [publicar.sh](scripts/publicar.sh) só termina com sucesso se a revisão **que ele registrou** ficou no ar. Os [testes](scripts/publicar_teste.sh) cobrem rollback em andamento, rollback já estável, atraso da API e prazo esgotado.
 
-### 4. Verificar o plano
+## Decisões
 
-Antes de aplicar as mudanças, verifique o que será criado usando o comando `plan`:
+- [ADR 001 · Fargate no lugar de instâncias EC2](docs/adr/001-fargate.md)
+- [ADR 002 · Rede sem saída para a internet, e quanto isso custa](docs/adr/002-rede-sem-internet.md)
+- [ADR 003 · Quem é dono de quê: Terraform, pipeline e autoscaling](docs/adr/003-quem-e-dono.md)
+- [ADR 004 · Rolling com alarmes no lugar de blue/green](docs/adr/004-rolling-com-alarmes.md)
 
-```bash
-terraform plan
-```
+## Custo
 
-Isso mostrará todos os recursos que serão criados.
+Cerca de **US$ 86 por mês** em us-east-1, com 2 tarefas e pouco tráfego:
 
-### 5. Aplicar o plano
+| Item | Conta (730 h) | US$/mês |
+|---|---|---|
+| Endpoints da VPC | 3 × 2 zonas × 0,01 | 43,80 |
+| Fargate, 0,25 vCPU e 0,5 GB | 2 × 0,0123 | 18,02 |
+| ALB, sem tráfego | 0,0225 | 16,43 |
+| IPv4 público do ALB | 2 × 0,005 | 7,30 |
 
-Se estiver satisfeito com o plano, aplique as mudanças para provisionar os recursos na AWS:
+Preços de 2026, sem impostos, logs, métricas e tráfego. Confirme na calculadora da AWS antes de subir e destrua ao terminar: a rede custa mais do que a aplicação.
 
-```bash
-terraform apply
-```
-
-Digite `yes` para confirmar a aplicação.
-
-## Outputs
-
-Após o provisionamento, você verá os seguintes valores de saída:
-
-- **vpc_id**: ID da VPC criada.
-- **ecs_cluster_name**: Nome do cluster ECS.
-- **public_subnet_ids**: IDs das subnets públicas.
-- **private_subnet_ids**: IDs das subnets privadas.
-
-Esses outputs podem ser usados para interagir com os recursos criados, como o deploy de aplicações no ECS.
-
-## Limpeza dos Recursos
-
-Para evitar custos indesejados, você pode destruir todos os recursos criados com o seguinte comando:
+## Testar sem conta na AWS
 
 ```bash
-terraform destroy
+./scripts/publicar_teste.sh
+
+for p in fundacao aplicacao; do
+  terraform -chdir=terraform/$p init -backend=false && terraform -chdir=terraform/$p test
+done
+
+pip install 'moto[server,all]' awscli && ./scripts/simular.sh
 ```
 
-Digite `yes` para confirmar a destruição dos recursos.
+O `simular.sh` cria, publica, reaplica e destrói tudo em uma AWS simulada. Ele prova a ordem de criação e que o Terraform não desfaz um deploy. **Não prova** rollback, autoscaling nem rede: o simulador não executa containers.
 
-## Contribuições
+## Subir na AWS
 
-Sinta-se à vontade para abrir issues ou pull requests caso queira contribuir com melhorias neste projeto.
+```bash
+# 1. Bucket do state, uma vez
+./scripts/criar-bucket-de-state.sh NOME-UNICO-DO-BUCKET
 
-## Licença
+# 2. Registro de imagens e identidade do pipeline
+terraform -chdir=terraform/fundacao init -backend-config=../state.s3.tfbackend
+terraform -chdir=terraform/fundacao apply
 
-Projeto de estudo, livre para consulta.
+# 3. Primeira imagem: o serviço não alcança registros públicos
+REGISTRO=$(terraform -chdir=terraform/fundacao output -raw registro)
+aws ecr get-login-password | docker login --username AWS --password-stdin "${REGISTRO%%/*}"
+docker build --platform linux/amd64 -t "$REGISTRO:inicial" app && docker push "$REGISTRO:inicial"
 
----
+# 4. Rede e serviço
+terraform -chdir=terraform/aplicacao init -backend-config=../state.s3.tfbackend
+terraform -chdir=terraform/aplicacao apply -var "imagem_inicial=$REGISTRO:inicial"
+```
 
-Esse README fornece uma descrição clara do projeto, instruções de uso e passos para configuração, ajudando novos usuários a entenderem como usar e gerenciar o projeto de provisionamento ECS com Terraform.
+Depois, no GitHub:
+
+1. Crie o ambiente `producao`, com revisor e restrito à branch `master`.
+2. Crie as variáveis `REGISTRO` e `ROLE_PUBLICAR` com os outputs da `fundacao`. Não são segredos. Sem elas, o job de publicação é ignorado.
+
+Se a conta já tiver um provedor OIDC do GitHub, importe-o antes do passo 2, porque a AWS só aceita um por conta. Depois do primeiro `init`, versione os `.terraform.lock.hcl`.
+
+Para destruir: `terraform -chdir=terraform/aplicacao apply -var protegido=false -var "imagem_inicial=$REGISTRO:inicial"` e depois `destroy` com as mesmas variáveis.
+
+## O que ficou de fora
+
+- **Flow logs da VPC**: em produção eu ligaria. Aqui dobrariam o esforço de leitura do código sem mudar a pergunta do projeto.
+- **HTTPS**: basta informar `certificado_arn`. Sem domínio próprio não há certificado válido, então o laboratório usa HTTP.
+- **WAF e logs de acesso do ALB**: dependem de quem é o público do serviço.
