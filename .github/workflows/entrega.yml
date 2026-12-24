@@ -1,0 +1,91 @@
+name: entrega
+
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  aplicacao:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker run --rm -v "$PWD/app:/src" -w /src golang:1.27-alpine sh -c 'test -z "$(gofmt -l .)" && go vet ./... && go test ./...'
+      - run: docker build -t api app
+      - name: O container atende e encerra sem erro
+        run: |
+          docker run -d --name api --read-only -e VERSAO=ci -p 8080:8080 api
+          curl -sf --retry 10 --retry-connrefused --retry-delay 1 localhost:8080 | grep '"versao":"ci"'
+          docker stop --time 30 api
+          test "$(docker inspect -f '{{.State.ExitCode}}' api)" = 0
+
+  infraestrutura:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: "~1.10"
+          terraform_wrapper: false
+      - run: terraform fmt -check -recursive terraform
+      - name: Testes unitários
+        run: |
+          for pilha in fundacao aplicacao; do
+            terraform -chdir="terraform/$pilha" init -backend=false -input=false
+            terraform -chdir="terraform/$pilha" validate
+            terraform -chdir="terraform/$pilha" test
+          done
+      - run: shellcheck scripts/*.sh
+      - run: ./scripts/publicar_teste.sh
+      - name: Ciclo completo em uma AWS simulada
+        run: |
+          python3 -m venv /tmp/moto
+          /tmp/moto/bin/pip install -q 'moto[server,all]==5.2.7' awscli==1.46.3
+          PATH="/tmp/moto/bin:$PATH" ./scripts/simular.sh
+
+  publicar:
+    needs: [aplicacao, infraestrutura]
+    # Só roda depois que a conta da AWS estiver configurada (ver README).
+    if: github.event_name == 'push' && vars.ROLE_PUBLICAR != ''
+    runs-on: ubuntu-24.04
+    environment: producao
+    permissions:
+      contents: read
+      id-token: write # troca o token do GitHub por credencial temporária
+    concurrency:
+      group: publicar-producao
+      cancel-in-progress: false # interromper no meio esconderia o resultado do deploy
+    env:
+      REGISTRO: ${{ vars.REGISTRO }}
+      SERVICO: pedidos-api
+      VERSAO: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.ROLE_PUBLICAR }}
+          aws-region: ${{ vars.REGIAO || 'us-east-1' }}
+      - uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2.2.1
+      - name: Envia a imagem
+        run: |
+          # As tags são imutáveis: ao repetir o workflow, a imagem do commit já existe.
+          digest() {
+            aws ecr describe-images --repository-name "$SERVICO" --image-ids "imageTag=$VERSAO" \
+              --query 'imageDetails[0].imageDigest' --output text
+          }
+          if ! digest >/dev/null 2>&1; then
+            docker build -t "$REGISTRO:$VERSAO" app
+            docker push "$REGISTRO:$VERSAO"
+          fi
+          echo "IMAGEM=$REGISTRO@$(digest)" >>"$GITHUB_ENV"
+      - run: ./scripts/publicar.sh "$IMAGEM"

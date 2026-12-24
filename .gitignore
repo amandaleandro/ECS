@@ -1,28 +1,6 @@
-# Terraform files to ignore
-
-# Local .terraform directories
-**/.terraform/*
-
-# .tfstate files
-*.tfstate
-*.tfstate.*
-
-
-# Crash log files
-crash.log
-
-# Ignore override files as they are usually used to override resources locally and should not be shared
-override.tf
-override.tf.json
+.terraform/
+*.tfstate*
+*.tfvars
+*.tfbackend
 *_override.tf
-*_override.tf.json
-
-# Ignore CLI configuration files
-.terraformrc
-terraform.rc
-
-.terraform.lock.hcl
-terraform.tfstate.backup
-terraform.tfstate.lock.info
-
-
+crash.log
